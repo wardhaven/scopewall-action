@@ -1,0 +1,207 @@
+# Scopewall fork check, stage 2 (#281, #284, #287): called from the caller's `workflow_run`
+# workflow (`scopewall-report.yml`, written by `sw init --ci`) after stage 1 (the `build-fork` job
+# of check.yml) finished for a pull request from a fork. It runs with the base repository's
+# permissions and the workflow from its default branch.
+#
+# The artifact of stage 1 is untrusted data built from the fork's code (the fork can even change
+# the caller's workflow): its PR number and head SHA are validated strictly and bound, through
+# GitHub's API, to the run that triggered this one; the image archive is only loaded with
+# `docker load` after its manifest was checked, and runs in the same closed network as #286.
+# Nothing from the artifact is ever executed on the runner, the PR's code is never checked out
+# here, and `pull_request_target` is never used. The spec comes from the default branch.
+#
+# The caller grants no `security-events: write` (see `sw init --ci`), so findings of fork pull
+# requests are not uploaded to code scanning: the PR comment and the job summary carry counts only.
+name: Scopewall fork check
+
+on:
+  workflow_call:
+    inputs:
+      spec:
+        description: Path of the spec file, relative to the repository root.
+        type: string
+        default: scopewall.yaml
+      port:
+        description: Port the app listens on inside its container.
+        type: number
+        default: 8080
+      health_path:
+        description: Path that answers 2xx or 3xx once the app is ready.
+        type: string
+        default: /
+      safety:
+        description: Highest safety level to run (safe, intrusive or destructive).
+        type: string
+        default: safe
+
+permissions: {}
+
+env:
+  # The same constants as check.yml (scripts/test-fork-artifact.sh checks that they match). The
+  # engine gate's host is a constant in scripts/engine.sh only (#285, #304).
+  SCOPEWALL_OIDC_AUDIENCE: scopewall
+  SCOPEWALL_CHECKER_IMAGE: busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
+
+jobs:
+  check:
+    name: Scopewall (fork, stage 2)
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - name: Validate inputs
+        env:
+          SPEC: ${{ inputs.spec }}
+          PORT: ${{ inputs.port }}
+          HEALTH_PATH: ${{ inputs.health_path }}
+          SAFETY: ${{ inputs.safety }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          if [ "$VISIBILITY" != "public" ]; then
+            fail "the free Scopewall check runs only in public repositories; use a paid license elsewhere"
+          fi
+          [[ "$SPEC" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$SPEC" != /* ]] && [[ "/$SPEC/" != */../* ]] ||
+            fail "invalid spec path: $SPEC"
+          [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] ||
+            fail "invalid port: $PORT"
+          [[ "$HEALTH_PATH" =~ ^/[A-Za-z0-9._~/-]*$ ]] || fail "invalid health_path: $HEALTH_PATH"
+          case "$SAFETY" in
+            safe | intrusive | destructive) ;;
+            *) fail "invalid safety level: $SAFETY" ;;
+          esac
+
+      # As in check.yml: the job's OIDC token names the exact commit of this workflow
+      # (job_workflow_sha), so its scripts are checked out at that commit. The token is only read.
+      - name: Identify this workflow
+        id: self
+        run: |
+          set -euo pipefail
+          token="$(curl -fsS --proto '=https' \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$SCOPEWALL_OIDC_AUDIENCE" | jq -r .value)"
+          echo "::add-mask::$token"
+          payload="$(cut -d. -f2 <<< "$token" | tr '_-' '/+')"
+          while [ $((${#payload} % 4)) -ne 0 ]; do payload="$payload="; done
+          claims="$(base64 -d <<< "$payload")"
+          unset token payload
+          ref="$(jq -r .job_workflow_ref <<< "$claims")"
+          sha="$(jq -r .job_workflow_sha <<< "$claims")"
+          repo="${ref%%/.github/workflows/*}"
+          [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::unexpected job_workflow_ref"; exit 1; }
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::unexpected job_workflow_sha"; exit 1; }
+          echo "repository=$repo" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the Scopewall scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repository }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: scopewall-action
+          persist-credentials: false
+
+      # The spec of the default branch (the commit this workflow_run runs at), never the fork's.
+      - name: Check out the repository's default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Download the stage 1 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || { echo "::error::unexpected run id"; exit 1; }
+          dir="$RUNNER_TEMP/scopewall-fork/artifact"
+          mkdir -p "$dir"
+          gh run download "$RUN_ID" --repo "$REPO" --name scopewall-fork --dir "$dir"
+
+      # Untrusted data: strict formats and sizes (scripts/fork-artifact.sh, tested by
+      # scripts/test-fork-artifact.sh in the Scopewall repository). The head SHA must be the one
+      # GitHub reports for the stage 1 run, and the PR number must name the open pull request
+      # whose head is that commit, from that fork, into this repository.
+      - name: Validate the stage 1 artifact
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_PULL_REQUESTS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+        run: |
+          set -euo pipefail
+          validate=scopewall-action/scripts/fork-artifact.sh
+          dir="$RUNNER_TEMP/scopewall-fork"
+          pr="$("$validate" artifact "$dir/artifact" "$RUN_HEAD_SHA")"
+          # GitHub leaves workflow_run.pull_requests empty for forks; when it is set, it must agree.
+          jq -e --argjson pr "$pr" 'length == 0 or any(.[]; .number == $pr)' \
+            <<< "$RUN_PULL_REQUESTS" > /dev/null ||
+            { echo "::error::the run does not belong to pull request #$pr"; exit 1; }
+          gh api "repos/$REPO/pulls/$pr" > "$dir/pull.json"
+          "$validate" pull "$dir/pull.json" "$pr" "$RUN_HEAD_SHA" "$RUN_HEAD_REPO" "$REPO" > /dev/null
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+
+      # Only the image is used: `docker load` with an empty environment, then the archive is
+      # removed. The validated manifest tags it scopewall-app:ci and nothing else.
+      - name: Load the app image
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/scopewall-fork/artifact"
+          env -i PATH="$PATH" HOME="$HOME" docker load --quiet --input "$dir/image.tar" > /dev/null
+          rm -rf "$RUNNER_TEMP/scopewall-fork"
+          docker image inspect scopewall-app:ci > /dev/null
+
+      - name: Get the engine
+        run: scopewall-action/scripts/engine.sh "$RUNNER_TEMP/scopewall"
+
+      # The same closed network as check.yml (#286): no route out, no environment, secrets or
+      # mounts of ours, logs never uploaded (#48).
+      - name: Start the app in a closed network
+        env:
+          PORT: ${{ inputs.port }}
+          HEALTH_PATH: ${{ inputs.health_path }}
+          SCOPEWALL_PROBE_IMAGE: ${{ env.SCOPEWALL_CHECKER_IMAGE }}
+        run: scopewall-action/scripts/start.sh scopewall-app:ci "$PORT" "$HEALTH_PATH"
+
+      - name: Run the check
+        id: run
+        env:
+          SPEC: ${{ inputs.spec }}
+          SAFETY: ${{ inputs.safety }}
+        run: |
+          scopewall-action/scripts/run-check.sh "$RUNNER_TEMP/scopewall" "$GITHUB_WORKSPACE/app" \
+            "$SPEC" "$SAFETY" >> "$GITHUB_OUTPUT"
+
+      # Counts only, on the validated pull request; no SARIF (see the header).
+      - name: Report
+        if: always() && steps.run.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          STATUS: ${{ steps.run.outputs.status }}
+          NOTE: >-
+            This pull request comes from a fork: the app was built from it and checked against
+            the spec of the default branch.
+        run: scopewall-action/scripts/report.sh "$RUNNER_TEMP/scopewall" "$STATUS"
+
+      - name: Stop the app
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/scopewall" "$RUNNER_TEMP/scopewall-fork"
+          if [ -x scopewall-action/scripts/stop.sh ]; then
+            scopewall-action/scripts/stop.sh
+          fi
