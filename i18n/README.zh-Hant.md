@@ -24,14 +24,14 @@ jobs:
       id-token: write
       pull-requests: write
       security-events: write
-    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v1
+    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v0
     with:
       spec: scopewall.yaml
       dockerfile: Dockerfile
       port: 8080
 ```
 
-請一律以標籤（`@v1` 或 `@v1.0.0`）呼叫；分支或提交的 SHA 會被拒絕。
+請一律以標籤（`@v0` 或 `@v0.1.0-alpha.1`）呼叫；分支或提交的 SHA 會被拒絕。
 
 ## 輸入
 

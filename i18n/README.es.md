@@ -24,14 +24,14 @@ jobs:
       id-token: write
       pull-requests: write
       security-events: write
-    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v1
+    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v0
     with:
       spec: scopewall.yaml
       dockerfile: Dockerfile
       port: 8080
 ```
 
-Llama siempre a una etiqueta (`@v1` o `@v1.0.0`); una rama o el SHA de un commit se rechazan.
+Llama siempre a una etiqueta (`@v0` o `@v0.1.0-alpha.1`); una rama o el SHA de un commit se rechazan.
 
 ## Entradas
 

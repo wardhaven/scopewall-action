@@ -24,14 +24,14 @@ jobs:
       id-token: write
       pull-requests: write
       security-events: write
-    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v1
+    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v0
     with:
       spec: scopewall.yaml
       dockerfile: Dockerfile
       port: 8080
 ```
 
-必ずタグ（`@v1` または `@v1.0.0`）で呼び出してください。ブランチやコミットの SHA では拒否されます。
+必ずタグ（`@v0` または `@v0.1.0-alpha.1`）で呼び出してください。ブランチやコミットの SHA では拒否されます。
 
 ## 入力
 

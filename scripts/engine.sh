@@ -15,9 +15,10 @@
 set -euo pipefail
 
 # The engine gate's host: the ONLY place it is written in action/ (scripts/test-engine.sh fails if
-# another file names it). NOT DECIDED YET: the host is decided by the owner, see #285 / #304; the
-# gate is deployed as `gate.<zone>`. Change it here only, never make it an input.
-readonly GATE_HOST="gate.scopewall.dev"
+# another file names it). Decided by the owner on 2026-12-30; the gate is deployed as `api.<zone>`
+# (infra/modules/stack). The answer names the engine and its SHA-256, so this host must always be
+# in a domain CloudBCP owns. Change it here only, never make it an input.
+readonly GATE_HOST="api.scopewall.wardhaven.dev"
 readonly GATE_ENDPOINT="https://$GATE_HOST/v1/grant"
 # Limits of the gate's answer: the grant envelope is at most 32 KiB (Engine-Grant.md).
 readonly MAX_RESPONSE=65536 MAX_GRANT=32768

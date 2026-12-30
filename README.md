@@ -27,14 +27,14 @@ jobs:
       id-token: write
       pull-requests: write
       security-events: write
-    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v1
+    uses: wardhaven/scopewall-action/.github/workflows/check.yml@v0
     with:
       spec: scopewall.yaml
       dockerfile: Dockerfile
       port: 8080
 ```
 
-Always call a tag (`@v1` or `@v1.0.0`); a branch or a commit SHA is refused.
+Always call a tag (`@v0` or `@v0.1.0-alpha.1`); a branch or a commit SHA is refused.
 
 ## Inputs
 

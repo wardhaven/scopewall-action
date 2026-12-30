@@ -1,7 +1,7 @@
 # Scopewall check: the reusable workflow that public repositories call to check their running
 # app with Scopewall for free (#281, #284). It is published in the public repository
 # wardhaven/scopewall-action; its source of truth is action/ in the private Scopewall repository,
-# copied by scripts/publish-action.sh. Call it by tag only (`@v1`); the engine endpoint (#285)
+# copied by scripts/publish-action.sh. Call it by tag only (`@v0`); the engine endpoint (#285)
 # accepts only this workflow at a tag ref.
 #
 # Callers pass only the inputs below. They cannot add steps or environment variables, and no
